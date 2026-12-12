@@ -80,6 +80,7 @@ src/engine/          pure TypeScript, browser-safe, zero Node built-ins
 src/App.tsx          single screen
 src/components/      proof path, evidence drawer, brand mark
 tests/parity.test.ts digest + verdict parity with the ArcadeOps reference
+tests/integrity.test.ts attestation, RPC network and historical revert checks
 tests/e2e/           Playwright against the built bundle, 4 viewports
 ```
 
@@ -158,6 +159,12 @@ Strict order, applied by `verdict.ts`:
 Nothing is hardcoded in the UI, and no verdict string appears in the fixtures — a test
 asserts it.
 
+For the executed transfer, the network ID comes from the RPC receipt or transaction.
+If neither supplies it, the evidence is incomplete. Conflicting IDs fail the check.
+For the historical replay, the RPC block tag must agree with the reference tag and number.
+The engine checks the captured revert bytes against the decoded selector, status and
+allowance key. A timeout alone cannot establish a policy refusal.
+
 ## 7. Digest verification — what it does and does not prove
 
 `Verify proof` recomputes the attestation in the browser: canonical JSON → SHA-256 via Web
@@ -169,9 +176,10 @@ queries the chain. The UI states this explicitly next to the result —
 *"Integrity of the captured evidence verified locally. No live RPC call."*
 The displayed timestamp is the **local verification time**, not on-chain data.
 
-Tampering is rejected: four unit tests alter an amount, the block tag, the revert status
-and the fixture after digest, and each one makes `verifyAttestation()` fail with a named
-reason.
+The fixture must carry its recorded digest. Verification also compares the full canonical
+attestation payload with the recomputed one. Changing a decision, check or reason code
+while keeping the original hash fails with `attestation_payload_mismatch`. The comparison
+checks consistency with the bundled evidence. It does not authenticate the publisher.
 
 ## 8. Offline replay
 
@@ -196,7 +204,7 @@ npm run preview      # serves dist/ on http://127.0.0.1:4173
 ## 11. Tests
 
 ```bash
-npm test             # 16 unit tests: parity, tampering, product integrity
+npm test             # unit tests for parity, tampering and product integrity
 npm run test:e2e     # 12 Playwright tests on the built bundle, 4 viewports
 ```
 

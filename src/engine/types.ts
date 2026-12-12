@@ -186,6 +186,7 @@ export type ProviderCapture = {
 export type NormalizedEvidence = {
   scenarioId: ScenarioId;
   chainId: number | null;
+  chainConflict: { receipt: number; transaction: number } | null;
   blockNumber: number | null;
   receiptStatusOk: boolean | null;
   gasUsed: string | null;
@@ -204,6 +205,7 @@ export type NormalizedEvidence = {
   envelopeReencodeMatches: boolean | null;
   broadcastPresent: boolean;
   ethCallReverted: boolean | null;
+  ethCallRevertData: string | null;
   revert: DecodedRevert | null;
   boundaryProbes: BoundaryProbe[];
   provider: {

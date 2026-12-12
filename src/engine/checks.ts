@@ -1,4 +1,4 @@
-import { sameAddress } from "./normalize";
+import { hexToNumber, sameAddress } from "./normalize";
 import type {
   CheckAuthority,
   CheckId,
@@ -11,6 +11,9 @@ import type {
 
 /** Statut de Zodiac Roles signifiant qu'une allocation a été dépassée. */
 const ALLOWANCE_STATUS_NAMES = new Set(["AllowanceExceeded", "EtherAllowanceExceeded"]);
+// Sélecteur et indice de la version de Roles documentée pour cette capture.
+const CONDITION_VIOLATION_SELECTOR = "0xd0a9bf58";
+const ALLOWANCE_EXCEEDED_INDEX = 17;
 
 type Draft = {
   id: CheckId;
@@ -64,8 +67,12 @@ function executedChecks(fixture: EvidenceFixture, ev: NormalizedEvidence): Check
       authority: "authoritative",
       label: "La chaîne d'exécution correspond à l'intention",
       expected: String(fixture.chainId),
-      observed: ev.chainId === null ? null : String(ev.chainId),
-      status: decide(ev.chainId, () => ev.chainId === fixture.chainId),
+      observed: ev.chainConflict
+        ? `receipt=${ev.chainConflict.receipt}, transaction=${ev.chainConflict.transaction}`
+        : ev.chainId === null
+          ? null
+          : String(ev.chainId),
+      status: ev.chainConflict ? "FAIL" : decide(ev.chainId, () => ev.chainId === fixture.chainId),
     }),
     make({
       id: "C_ENTRYPOINT_IS_ROLES_MODIFIER",
@@ -189,11 +196,45 @@ function executedChecks(fixture: EvidenceFixture, ev: NormalizedEvidence): Check
   ];
 }
 
+/** Recoupe le décodage de ConditionViolation(uint8,bytes32) avec les octets du RPC. */
+function policyRevertStatus(ev: NormalizedEvidence): CheckStatus {
+  const { revert, ethCallRevertData } = ev;
+  if (!revert || !ethCallRevertData) return "EVIDENCE_MISSING";
+  const isAllowanceExceeded = revert.statusIndex === ALLOWANCE_EXCEEDED_INDEX;
+  if (
+    revert.errorSignature !== "ConditionViolation(uint8,bytes32)" ||
+    typeof revert.selector !== "string" ||
+    revert.selector.toLowerCase() !== CONDITION_VIOLATION_SELECTOR ||
+    !revert.statusName ||
+    !ALLOWANCE_STATUS_NAMES.has(revert.statusName) ||
+    isAllowanceExceeded !== (revert.statusName === "AllowanceExceeded") ||
+    !Number.isInteger(revert.statusIndex) ||
+    revert.statusIndex < 0 ||
+    revert.statusIndex > 255 ||
+    typeof revert.info !== "string" ||
+    !/^0x[0-9a-f]{64}$/i.test(revert.info)
+  ) {
+    return "FAIL";
+  }
+  const statusWord = revert.statusIndex.toString(16).padStart(64, "0");
+  const encoded = revert.selector + statusWord + revert.info.slice(2);
+  return encoded.toLowerCase() === ethCallRevertData ? "PASS" : "FAIL";
+}
+
 function blockedChecks(fixture: EvidenceFixture, ev: NormalizedEvidence): CheckOutcome[] {
   const probes = ev.boundaryProbes;
   const passing = probes.filter((probe) => !probe.reverted).map((probe) => BigInt(probe.amountRaw));
   const highestPassing = passing.length > 0 ? passing.reduce((a, b) => (a > b ? a : b)) : null;
   const attempted = BigInt(fixture.intent.amountRaw);
+  const blockTag = fixture.rpc?.ethCall?.blockTag;
+  const blockNumber = hexToNumber(blockTag);
+  const reference = hexToNumber(fixture.referenceBlock.tag);
+  const historicalStatus =
+    blockNumber === null || reference === null
+      ? "EVIDENCE_MISSING"
+      : blockNumber !== reference || reference !== fixture.referenceBlock.number
+        ? "FAIL"
+        : boolStatus(ev.ethCallReverted, true);
 
   return [
     make({
@@ -228,9 +269,9 @@ function blockedChecks(fixture: EvidenceFixture, ev: NormalizedEvidence): CheckO
         ev.ethCallReverted === null
           ? null
           : ev.ethCallReverted
-            ? `revert @ ${fixture.referenceBlock.tag}`
+            ? `revert @ ${blockTag ?? "?"}`
             : "aucun revert",
-      status: boolStatus(ev.ethCallReverted, true),
+      status: historicalStatus,
       reasonCode: "HISTORICAL_REVERT_REPRODUCED",
     }),
     make({
@@ -239,13 +280,7 @@ function blockedChecks(fixture: EvidenceFixture, ev: NormalizedEvidence): CheckO
       label: "La cause du revert est la limite d'allocation du module de policy",
       expected: "ConditionViolation :: AllowanceExceeded",
       observed: ev.revert ? `${ev.revert.errorSignature} :: ${ev.revert.statusName ?? "?"}` : null,
-      status: decide(
-        ev.revert,
-        () =>
-          ev.revert!.errorSignature === "ConditionViolation(uint8,bytes32)" &&
-          ev.revert!.statusName !== null &&
-          ALLOWANCE_STATUS_NAMES.has(ev.revert!.statusName),
-      ),
+      status: historicalStatus === "PASS" ? policyRevertStatus(ev) : "EVIDENCE_MISSING",
       reasonCode: "POLICY_LIMIT_EXCEEDED",
     }),
     make({

@@ -33,7 +33,7 @@ export async function buildAttestation(fixture: EvidenceFixture): Promise<Onchai
     schema: ONCHAIN_ATTESTATION_SCHEMA,
     scenarioId: fixture.scenarioId,
     chainId: fixture.chainId,
-    referenceBlock: fixture.referenceBlock,
+    referenceBlock: { ...fixture.referenceBlock },
     evidenceDigest: await computeEvidenceDigest(fixture),
     verdict: result.verdict,
     releaseDecision: VERDICT_TO_RELEASE_DECISION[result.verdict],
@@ -69,12 +69,19 @@ export async function verifyAttestation(
   if (recomputed.evidenceDigest !== attestation.evidenceDigest) {
     reasons.push("evidence_digest_mismatch");
   }
-  if (fixture.evidenceDigest && fixture.evidenceDigest !== recomputed.evidenceDigest) {
+  if (fixture.evidenceDigest !== recomputed.evidenceDigest) {
     reasons.push("fixture_digest_mismatch");
   }
   if (recomputed.verdict !== attestation.verdict) reasons.push("verdict_mismatch");
   if (recomputed.attestationHash !== attestation.attestationHash) {
     reasons.push("attestation_hash_mismatch");
+  }
+  // Le hash fourni peut être intact alors que les décisions ou les checks ont changé.
+  if (
+    canonicalJson(attestationCanonicalPayload(attestation)) !==
+    canonicalJson(attestationCanonicalPayload(recomputed))
+  ) {
+    reasons.push("attestation_payload_mismatch");
   }
 
   return { ok: reasons.length === 0, reasons, recomputedHash: recomputed.attestationHash };
