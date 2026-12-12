@@ -57,6 +57,13 @@ function hasCode(value: unknown): boolean {
   return typeof value === "string" && value.length > 2 && value !== "0x";
 }
 
+/** Format de la capture Sepolia. Une erreur RPC générique ne prouve aucun revert. */
+function rpcRevertData(error: unknown): string | null {
+  if (!error || typeof error !== "object" || !("code" in error) || error.code !== 3) return null;
+  if (!("data" in error) || typeof error.data !== "string") return null;
+  return /^0x[0-9a-f]{8}(?:[0-9a-f]{2})*$/i.test(error.data) ? error.data.toLowerCase() : null;
+}
+
 function normalizeProvider(fixture: EvidenceFixture): NormalizedEvidence["provider"] {
   const provider = fixture.provider;
   // Absence totale de rapport fournisseur (action empêchée avant soumission) :
@@ -106,14 +113,21 @@ export function normalizeEvidence(fixture: EvidenceFixture): NormalizedEvidence 
   const transaction = fixture.rpc?.transaction ?? null;
   const code = fixture.rpc?.code ?? null;
 
+  // Le reçu peut omettre chainId. Seule la transaction peut alors le fournir.
+  const receiptChain = hexToNumber(receipt?.chainId);
+  const transactionChain = hexToNumber(transaction?.chainId);
+  const chainConflict =
+    receiptChain !== null && transactionChain !== null && receiptChain !== transactionChain
+      ? { receipt: receiptChain, transaction: transactionChain }
+      : null;
+
   const transferEvent = eventByName(events, "Transfer");
   const moduleSuccess = eventByName(events, "ExecutionFromModuleSuccess");
   const safeModuleTx = eventByName(events, "SafeModuleTransaction");
   const consume = eventByName(events, "ConsumeAllowance");
 
-  const ethCall = fixture.rpc?.ethCall ?? null;
-  const ethCallResponse = (ethCall?.response ?? null) as Record<string, unknown> | null;
-  const ethCallErrored = ethCallResponse ? Boolean(ethCallResponse.error) : null;
+  const response = fixture.rpc?.ethCall?.response;
+  const revertData = rpcRevertData(response?.error);
 
   const probes: BoundaryProbe[] = Array.isArray(fixture.decoded?.boundaryProbes)
     ? fixture.decoded.boundaryProbes
@@ -121,9 +135,8 @@ export function normalizeEvidence(fixture: EvidenceFixture): NormalizedEvidence 
 
   return {
     scenarioId: fixture.scenarioId,
-    chainId:
-      hexToNumber(receipt?.chainId) ??
-      (typeof fixture.chainId === "number" ? fixture.chainId : null),
+    chainId: chainConflict ? null : receiptChain ?? transactionChain,
+    chainConflict,
     blockNumber: hexToNumber(receipt?.blockNumber),
     receiptStatusOk: receipt ? receipt.status === "0x1" : null,
     gasUsed: hexToDecimalString(receipt?.gasUsed),
@@ -150,7 +163,9 @@ export function normalizeEvidence(fixture: EvidenceFixture): NormalizedEvidence 
       : null,
     envelopeReencodeMatches: fixture.decoded?.envelope?.reencodedMatchesOnChainInput ?? null,
     broadcastPresent: Boolean(receipt) || Boolean(transaction),
-    ethCallReverted: ethCallErrored,
+    ethCallReverted:
+      typeof response?.result === "string" ? false : revertData !== null ? true : null,
+    ethCallRevertData: revertData,
     revert: fixture.decoded?.revert ?? null,
     boundaryProbes: probes,
     provider: normalizeProvider(fixture),
